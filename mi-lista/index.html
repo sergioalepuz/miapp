@@ -2259,17 +2259,37 @@
     document.getElementById("sig").onclick = () => cambiarSemana(1);
 
     /* Cambia de semana con una pequeña animación de deslizamiento */
+    // Transición entre semanas: la semana que se deja se desliza hacia un lado y se desvanece
+    // poco a poco; después la nueva entra por el otro lado apareciendo
+    const DURACION_SALIDA_MS = 300, DURACION_ENTRADA_MS = 250;
+    let cambiandoSemana = false;
+    const esperar = ms => new Promise(ok => setTimeout(ok, ms));
     async function cambiarSemana(direccion) {
-      fechaLunesActual.setDate(fechaLunesActual.getDate() + 7 * direccion);
-      await renderizarSemana();
+      if (cambiandoSemana) return;   // evita saltos dobles si se desliza muy rápido
+      cambiandoSemana = true;
       const cont = document.getElementById("contenedorDias");
-      cont.style.transition = "none";
-      cont.style.transform = "translateX(" + (direccion > 0 ? 40 : -40) + "px)";
-      cont.style.opacity = "0";
-      cont.offsetHeight; // fuerza a aplicar la posición inicial antes de animar
-      cont.style.transition = "transform .2s ease, opacity .2s ease";
-      cont.style.transform = "";
-      cont.style.opacity = "";
+      try {
+        // 1. Sale la semana actual
+        cont.style.transition = "transform " + DURACION_SALIDA_MS + "ms ease-in, opacity " + DURACION_SALIDA_MS + "ms ease-in";
+        cont.style.transform = "translateX(" + (direccion > 0 ? -80 : 80) + "px)";
+        cont.style.opacity = "0";
+        await esperar(DURACION_SALIDA_MS);
+
+        // 2. Se pinta la nueva semana fuera de la vista, en el lado contrario
+        fechaLunesActual.setDate(fechaLunesActual.getDate() + 7 * direccion);
+        await renderizarSemana();
+        cont.style.transition = "none";
+        cont.style.transform = "translateX(" + (direccion > 0 ? 80 : -80) + "px)";
+        cont.offsetHeight; // fuerza a aplicar la posición inicial antes de animar
+
+        // 3. Entra la nueva semana
+        cont.style.transition = "transform " + DURACION_ENTRADA_MS + "ms ease-out, opacity " + DURACION_ENTRADA_MS + "ms ease-out";
+        cont.style.transform = "";
+        cont.style.opacity = "";
+        await esperar(DURACION_ENTRADA_MS);
+      } finally {
+        cambiandoSemana = false;
+      }
     }
 
     /* Deslizar en el menú semanal: a la izquierda semana siguiente, a la derecha semana anterior */
