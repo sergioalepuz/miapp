@@ -174,10 +174,10 @@
     .registro small { color: #888; font-size: 14px; font-weight: 400; text-align: right; }
     .vacio { padding: 24px 16px; color: #888; text-align: center; }
 
-    .tabla-semana { flex: 1; display: flex; flex-direction: column; padding: 10px 14px; overflow-y: auto; overscroll-behavior-y: none; background: #fff; }
+    .tabla-semana { flex: 1; display: flex; flex-direction: column; padding: 10px 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: none; background: #fff; }
     /* Igual que la lista: la vista del menú ocupa la pantalla fija y solo se desplaza la semana, sin rebote */
     #vistaComidas { position: fixed; inset: 0; }
-    /* Al deslizar, la semana actual se mueve con el dedo y se desvanece dejando ver la otra debajo */
+    /* Al deslizar, la semana actual y la otra (pegada al lado) se mueven juntas con el dedo */
     #envoltorioDias { position: relative; user-select: none; -webkit-user-select: none; }
     #contenedorDias { position: relative; z-index: 1; background: #fff; }
     #contenedorDiasDetras {
@@ -2297,31 +2297,47 @@
         promesaDetras = renderizarSemana(lunes, detras, () => t === tokenDetras);
         return promesaDetras;
       }
-      function aplicar(dx) {
-        const p = Math.min(1, Math.abs(dx) / (ancho() * 0.7));
+      // Las dos semanas van una al lado de la otra: la otra semana está pegada a la derecha
+      // (siguiente) o a la izquierda (anterior) y se mueven juntas con el dedo. La que se va
+      // se degrada y la que entra va apareciendo.
+      const anchoSemana = () => cont.offsetWidth || ancho();
+      let ultimoDir = 1;
+      function colocar(dx, dir) {
+        const w = anchoSemana();
+        const p = Math.min(1, Math.abs(dx) / w);
         cont.style.transform = "translateX(" + dx + "px)";
         cont.style.opacity = String(1 - p);
+        detras.style.transform = "translateX(" + (dx + (dir > 0 ? w : -w)) + "px)";
         detras.style.opacity = String(p);
+      }
+      function aplicar(dx) {
+        if (dx !== 0) ultimoDir = dx < 0 ? 1 : -1;
+        colocar(dx, ultimoDir);
       }
       function conTransicion(activa) {
         const t = activa ? "transform " + DURACION_FINAL_MS + "ms ease-out, opacity " + DURACION_FINAL_MS + "ms ease-out" : "none";
         cont.style.transition = t;
-        detras.style.transition = activa ? "opacity " + DURACION_FINAL_MS + "ms ease-out" : "none";
+        detras.style.transition = t;
       }
       async function completar(dir) {
         animando = true;
         try {
           await prepararDetras(dir);
+          if (!arrastrando && cont.style.transform === "") {
+            // Desde las flechas: la otra semana empieza fuera, pegada al lado que toca
+            conTransicion(false);
+            colocar(0, dir);
+            cont.offsetHeight;
+          }
           conTransicion(true);
-          cont.style.transform = "translateX(" + (dir > 0 ? -ancho() : ancho()) + "px)";
-          cont.style.opacity = "0";
-          detras.style.opacity = "1";
+          colocar(dir > 0 ? -anchoSemana() : anchoSemana(), dir);
           await esperar(DURACION_FINAL_MS);
           fechaLunesActual.setDate(fechaLunesActual.getDate() + 7 * dir);
           await renderizarSemana();          // la semana principal pasa a ser la nueva
           conTransicion(false);
           cont.style.transform = "";
           cont.style.opacity = "";
+          detras.style.transform = "";
           detras.style.opacity = "0";
           dirDetras = 0;
         } finally {
@@ -2331,11 +2347,13 @@
       async function volver() {
         animando = true;
         conTransicion(true);
-        cont.style.transform = "";
-        cont.style.opacity = "";
-        detras.style.opacity = "0";
+        colocar(0, ultimoDir);
         await esperar(DURACION_FINAL_MS);
         conTransicion(false);
+        cont.style.transform = "";
+        cont.style.opacity = "";
+        detras.style.transform = "";
+        detras.style.opacity = "0";
         animando = false;
       }
       // Las flechas ‹ › hacen el mismo efecto
