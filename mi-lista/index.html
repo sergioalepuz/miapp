@@ -177,6 +177,13 @@
     .tabla-semana { flex: 1; display: flex; flex-direction: column; padding: 10px 14px; overflow-y: auto; overscroll-behavior-y: none; background: #fff; }
     /* Igual que la lista: la vista del menú ocupa la pantalla fija y solo se desplaza la semana, sin rebote */
     #vistaComidas { position: fixed; inset: 0; }
+    /* Al deslizar, la semana actual se mueve con el dedo y se desvanece dejando ver la otra debajo */
+    #envoltorioDias { position: relative; user-select: none; -webkit-user-select: none; }
+    #contenedorDias { position: relative; z-index: 1; background: #fff; }
+    #contenedorDiasDetras {
+      position: absolute; top: 0; left: 0; right: 0; z-index: 0;
+      background: #fff; opacity: 0; pointer-events: none;
+    }
     #vistaComidas .barra-comidas { flex: none; }
     .fila-iconos { display: grid; grid-template-columns: 70px 1fr 1fr 1fr; align-items: center; padding-bottom: 8px; }
     .icono-toma { text-align: center; color: #555; display: flex; justify-content: center; align-items: center; }
@@ -447,7 +454,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         </div>
       </div>
-      <div id="contenedorDias"></div>
+      <div id="envoltorioDias">
+        <div id="contenedorDias"></div>
+        <div id="contenedorDiasDetras" aria-hidden="true"></div>
+      </div>
     </div>
   </div>
 
@@ -1717,20 +1727,25 @@
       return d.toISOString().split('T')[0];
     }
 
-    async function renderizarSemana() {
+    // lunes / destino / vigente: permiten pintar otra semana en otro contenedor
+    // (se usa para la semana que se ve por debajo al deslizar)
+    async function renderizarSemana(lunes = fechaLunesActual, destino = null, vigente = null) {
+      const principal = !destino;
       const hoy = new Date(); hoy.setHours(0,0,0,0);
-      const domingo = new Date(fechaLunesActual); domingo.setDate(domingo.getDate() + 6);
-      document.getElementById("tituloFecha").textContent = `${fechaLunesActual.getDate()} ${MESES[fechaLunesActual.getMonth()]} - ${domingo.getDate()} ${MESES[domingo.getMonth()]}`;
+      if (principal) {
+        const domingo = new Date(lunes); domingo.setDate(domingo.getDate() + 6);
+        document.getElementById("tituloFecha").textContent = `${lunes.getDate()} ${MESES[lunes.getMonth()]} - ${domingo.getDate()} ${MESES[domingo.getMonth()]}`;
+      }
 
-      const cont = document.getElementById("contenedorDias");
-      const idPintado = ++ultimoPintadoSemana;
+      const cont = destino || document.getElementById("contenedorDias");
+      const idPintado = principal ? ++ultimoPintadoSemana : 0;
 
       // Primero se leen todos los datos y después se pinta de golpe
       const tx = db.transaction("menu", "readonly");
       const store = tx.objectStore("menu");
       const dias = [];
       for (let i = 0; i < 7; i++) {
-        const d = new Date(fechaLunesActual);
+        const d = new Date(lunes);
         d.setDate(d.getDate() + i);
         const fechaStr = formatearFechaStr(d);
         const platos = {};
@@ -1740,7 +1755,7 @@
         dias.push({ d, fechaStr, platos, esHoy: d.getTime() === hoy.getTime() });
       }
       // Si mientras tanto se pidió otro pintado (cambio rápido de semana), este se descarta
-      if (idPintado !== ultimoPintadoSemana) return;
+      if (principal ? idPintado !== ultimoPintadoSemana : (vigente && !vigente())) return;
 
       cont.innerHTML = "";
       dias.forEach(({ d, fechaStr, platos, esHoy }, i) => {
@@ -2259,53 +2274,110 @@
     document.getElementById("sig").onclick = () => cambiarSemana(1);
 
     /* Cambia de semana con una pequeña animación de deslizamiento */
-    // Transición entre semanas: la semana que se deja se desliza hacia un lado y se desvanece
-    // poco a poco; después la nueva entra por el otro lado apareciendo
-    const DURACION_SALIDA_MS = 300, DURACION_ENTRADA_MS = 250;
-    let cambiandoSemana = false;
+    /* Cambio de semana deslizando: la semana actual sigue al dedo y se va desvaneciendo
+       mientras debajo aparece la semana siguiente (izquierda) o la anterior (derecha).
+       Si se suelta antes del umbral o se vuelve atrás con el dedo, se queda en la semana actual. */
     const esperar = ms => new Promise(ok => setTimeout(ok, ms));
-    async function cambiarSemana(direccion) {
-      if (cambiandoSemana) return;   // evita saltos dobles si se desliza muy rápido
-      cambiandoSemana = true;
-      const cont = document.getElementById("contenedorDias");
-      try {
-        // 1. Sale la semana actual
-        cont.style.transition = "transform " + DURACION_SALIDA_MS + "ms ease-in, opacity " + DURACION_SALIDA_MS + "ms ease-in";
-        cont.style.transform = "translateX(" + (direccion > 0 ? -80 : 80) + "px)";
-        cont.style.opacity = "0";
-        await esperar(DURACION_SALIDA_MS);
-
-        // 2. Se pinta la nueva semana fuera de la vista, en el lado contrario
-        fechaLunesActual.setDate(fechaLunesActual.getDate() + 7 * direccion);
-        await renderizarSemana();
-        cont.style.transition = "none";
-        cont.style.transform = "translateX(" + (direccion > 0 ? 80 : -80) + "px)";
-        cont.offsetHeight; // fuerza a aplicar la posición inicial antes de animar
-
-        // 3. Entra la nueva semana
-        cont.style.transition = "transform " + DURACION_ENTRADA_MS + "ms ease-out, opacity " + DURACION_ENTRADA_MS + "ms ease-out";
-        cont.style.transform = "";
-        cont.style.opacity = "";
-        await esperar(DURACION_ENTRADA_MS);
-      } finally {
-        cambiandoSemana = false;
-      }
-    }
-
-    /* Deslizar en el menú semanal: a la izquierda semana siguiente, a la derecha semana anterior */
+    const DURACION_FINAL_MS = 220;     // lo que tarda en terminar el movimiento al soltar
+    const UMBRAL_CAMBIO_SEMANA = 0.25; // fracción del ancho que hay que deslizar para cambiar
     (() => {
       const zona = document.querySelector("#vistaComidas .tabla-semana");
-      let x0 = null, y0 = 0;
+      const cont = document.getElementById("contenedorDias");
+      const detras = document.getElementById("contenedorDiasDetras");
+      const ancho = () => zona.clientWidth || window.innerWidth;
+      let x0 = null, y0 = 0, decidido = false, arrastrando = false, animando = false, acabaDeArrastrar = false;
+      let dirDetras = 0, tokenDetras = 0, promesaDetras = Promise.resolve();
+
+      function prepararDetras(dir) {
+        if (dirDetras === dir) return promesaDetras;
+        dirDetras = dir;
+        const t = ++tokenDetras;
+        const lunes = new Date(fechaLunesActual);
+        lunes.setDate(lunes.getDate() + 7 * dir);
+        promesaDetras = renderizarSemana(lunes, detras, () => t === tokenDetras);
+        return promesaDetras;
+      }
+      function aplicar(dx) {
+        const p = Math.min(1, Math.abs(dx) / (ancho() * 0.7));
+        cont.style.transform = "translateX(" + dx + "px)";
+        cont.style.opacity = String(1 - p);
+        detras.style.opacity = String(p);
+      }
+      function conTransicion(activa) {
+        const t = activa ? "transform " + DURACION_FINAL_MS + "ms ease-out, opacity " + DURACION_FINAL_MS + "ms ease-out" : "none";
+        cont.style.transition = t;
+        detras.style.transition = activa ? "opacity " + DURACION_FINAL_MS + "ms ease-out" : "none";
+      }
+      async function completar(dir) {
+        animando = true;
+        try {
+          await prepararDetras(dir);
+          conTransicion(true);
+          cont.style.transform = "translateX(" + (dir > 0 ? -ancho() : ancho()) + "px)";
+          cont.style.opacity = "0";
+          detras.style.opacity = "1";
+          await esperar(DURACION_FINAL_MS);
+          fechaLunesActual.setDate(fechaLunesActual.getDate() + 7 * dir);
+          await renderizarSemana();          // la semana principal pasa a ser la nueva
+          conTransicion(false);
+          cont.style.transform = "";
+          cont.style.opacity = "";
+          detras.style.opacity = "0";
+          dirDetras = 0;
+        } finally {
+          animando = false;
+        }
+      }
+      async function volver() {
+        animando = true;
+        conTransicion(true);
+        cont.style.transform = "";
+        cont.style.opacity = "";
+        detras.style.opacity = "0";
+        await esperar(DURACION_FINAL_MS);
+        conTransicion(false);
+        animando = false;
+      }
+      // Las flechas ‹ › hacen el mismo efecto
+      window.cambiarSemana = dir => { if (!animando) completar(dir); };
+
       zona.style.touchAction = "pan-y";   // el desplazamiento vertical lo sigue haciendo el navegador
-      zona.addEventListener("pointerdown", e => { x0 = e.clientX; y0 = e.clientY; });
-      zona.addEventListener("pointercancel", () => { x0 = null; });
-      zona.addEventListener("pointerup", e => {
+      zona.addEventListener("pointerdown", e => {
+        if (animando) return;
+        x0 = e.clientX; y0 = e.clientY; decidido = false; arrastrando = false;
+        dirDetras = 0;                     // se vuelve a pintar la semana de debajo en cada gesto
+      });
+      zona.addEventListener("pointermove", e => {
         if (x0 === null) return;
         const dx = e.clientX - x0, dy = e.clientY - y0;
-        x0 = null;
-        if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;   // no es un deslizamiento horizontal
-        cambiarSemana(dx < 0 ? 1 : -1);
+        if (!decidido) {
+          if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+          decidido = true;
+          arrastrando = Math.abs(dx) > Math.abs(dy);
+          if (!arrastrando) { x0 = null; return; }
+          zona.setPointerCapture(e.pointerId);
+          conTransicion(false);
+        }
+        if (dx !== 0) prepararDetras(dx < 0 ? 1 : -1);
+        aplicar(dx);
       });
+      const soltar = e => {
+        if (x0 === null) return;
+        const dx = e.clientX - x0;
+        x0 = null;
+        if (!arrastrando) return;
+        arrastrando = false;
+        acabaDeArrastrar = true;
+        setTimeout(() => { acabaDeArrastrar = false; }, 60);
+        if (e.type === "pointerup" && Math.abs(dx) > ancho() * UMBRAL_CAMBIO_SEMANA) completar(dx < 0 ? 1 : -1);
+        else volver();
+      };
+      zona.addEventListener("pointerup", soltar);
+      zona.addEventListener("pointercancel", soltar);
+      // Tras arrastrar no se abre el plato o el + que hubiera debajo del dedo
+      zona.addEventListener("click", e => {
+        if (acabaDeArrastrar) { e.stopPropagation(); e.preventDefault(); }
+      }, true);
     })();
 
     /* Menús Tres Puntos */
